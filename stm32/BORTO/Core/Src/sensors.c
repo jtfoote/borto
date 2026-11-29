@@ -13,7 +13,10 @@
 #include "sensors.h"
 #include "buck_converter.h"
 #include "boost_converter.h"
-#include "stm32g4xx_ll_adc.h" // For __LL_ADC_CALC_VREFANALOG_VOLTAGE
+#include "stm_to_rasp_pi.h"
+#include "stm32g4xx_ll_adc.h"
+
+
 
 // Private DMA buffers:
 // adc_raw[0]  -> ADC1 Rank 1: Battery Current (LM741 diff-amp + 10k/10k divider)
@@ -21,6 +24,8 @@
 // adc_raw[2]  -> ADC1 Rank 3: Internal VREFINT (optional; falls back to 3.3V if 0)
 //
 // adc2_raw[0] -> ADC2 Rank 1: Boost Voltage (divider to System GND)
+
+
 #define ADC1_CHANNEL_COUNT  2   // Change to 3 once VREFINT is enabled as Rank 3 in CubeMX
 
 static volatile uint16_t adc_raw[3]  = {0, 0, 0};
@@ -32,8 +37,10 @@ static float filt_buck_voltage  = 24.0f;  // Pre-seeded near 24V target
 static float filt_boost_voltage = 33.9f;  // Pre-seeded near 33.9V target
 
 // --- Smoothing Factors (0.0 to 1.0) ---
-#define ALPHA_CURRENT   0.05f  // Light filter for fast inner current loop
+#define ALPHA_CURRENT   0.50f  // Light filter for fast inner current loop
 #define ALPHA_VOLTAGE   0.05f  // Moderate filter for outer voltage loops
+
+
 
 void Sensors_Init_Start(ADC_HandleTypeDef *hadc) {
     if (hadc == NULL) return;
@@ -66,49 +73,78 @@ float Sensors_Get_VDDA_Volts(void) {
 
 float Sensors_Get_Buck_Current_Amps(void) {
     float vdda_volts = Sensors_Get_VDDA_Volts();
-
-    // 1. Convert raw 0-4095 count to STM32 pin voltage (e.g., ~2.475V at 0A)
     float pin_voltage = ((float)adc_raw[0] / ADC_MAX_COUNTS) * vdda_volts;
-
-    // 2. Undo the 10k/10k divider (x2) and subtract the STM32 +3.3V reference bias
-    //    to recover IC1's VIOUT relative to VDD (0.33V to 2.97V, 1.65V @ 0A)
     float v_viout = (CURR_DIFFAMP_DIV_GAIN * pin_voltage) - vdda_volts;
 
-    // 3. Convert VIOUT to signed Amps (+/- 5.0A)
-    float raw_amps = (v_viout - CURR_SENSOR_ZERO_OFFSET_V) / CURR_SENSOR_SENSITIVITY;
+    // Pull sensitivity (slope) and zero-offset from borto_data[BATTERY]
+    float slope  = (float)borto_data[BATTERY].sensor_slope * 0.001f;
+    float offset = (float)borto_data[BATTERY].sensor_offset * 0.001f;
 
-    // 4. Apply rolling average (EMA)
+    float raw_amps = (slope != 0.0f) ? ((v_viout - offset) / slope) : 0.0f;
+
     filt_buck_current = (ALPHA_CURRENT * raw_amps) + ((1.0f - ALPHA_CURRENT) * filt_buck_current);
+
+    // Update live telemetry in mA
+    borto_data[BATTERY].current = (int16_t)(filt_buck_current * 1000.0f);
     return filt_buck_current;
 }
 
 float Sensors_Get_Buck_Voltage_Volts(void) {
     float vdda_volts = Sensors_Get_VDDA_Volts();
-
-    // Direct System-GND-referenced conversion
     float pin_voltage = ((float)adc_raw[1] / ADC_MAX_COUNTS) * vdda_volts;
-    float raw_volts   = pin_voltage * VOLT_DIVIDER_RATIO;
+
+    // Pull divider ratio (slope) and offset from borto_data[DC1]
+    float slope  = (float)borto_data[DC1].sensor_slope * 0.001f;
+    float offset = (float)borto_data[DC1].sensor_offset * 0.001f;
+
+    float raw_volts = (pin_voltage * slope) + offset;
 
     filt_buck_voltage = (ALPHA_VOLTAGE * raw_volts) + ((1.0f - ALPHA_VOLTAGE) * filt_buck_voltage);
+
+    // Update live telemetry in mV
+    borto_data[DC1].voltage = (uint16_t)(filt_buck_voltage * 1000.0f);
     return filt_buck_voltage;
 }
 
 float Sensors_Get_Boost_Voltage_Volts(void) {
     float vdda_volts = Sensors_Get_VDDA_Volts();
-
-    // Direct System-GND-referenced conversion
     float pin_voltage = ((float)adc2_raw[0] / ADC_MAX_COUNTS) * vdda_volts;
-    float raw_volts   = pin_voltage * BOOST_VOLT_DIVIDER_RATIO;
+
+    // Pull divider ratio (slope) and offset from borto_data[DC2]
+    float slope  = (float)borto_data[DC2].sensor_slope * 0.001f;
+    float offset = (float)borto_data[DC2].sensor_offset * 0.001f;
+
+    float raw_volts = (pin_voltage * slope) + offset;
 
     filt_boost_voltage = (ALPHA_VOLTAGE * raw_volts) + ((1.0f - ALPHA_VOLTAGE) * filt_boost_voltage);
+
+    // Update live telemetry in mV
+    borto_data[DC2].voltage = (uint16_t)(filt_boost_voltage * 1000.0f);
     return filt_boost_voltage;
+}
+
+// Returns 1 if grid power is present, 0 if grid is lost
+uint8_t Sensors_Is_Grid_Detected(void) {
+    // Active-HIGH logic (3.3V = grid present).
+    // Change GPIO_PIN_SET to GPIO_PIN_RESET if your circuit is active-LOW.
+    return (HAL_GPIO_ReadPin(GRID_DETECT_GPIO_Port, GRID_DETECT_Pin) == GPIO_PIN_SET) ? 1U : 0U;
 }
 
 void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef* hadc) {
     if (hadc->Instance == ADC1) {
-        Buck_Control_Task();
+        if (system_state == STATE_CHARGING) {
+            Buck_Control_Task();
+        } else {
+            // Keep telemetry updated without driving PWM
+            Sensors_Get_Buck_Current_Amps();
+            Sensors_Get_Buck_Voltage_Volts();
+        }
     }
     else if (hadc->Instance == ADC2) {
-        Boost_Control_Task();
+        if (system_state == STATE_DISCHARGING) {
+            Boost_Control_Task();
+        } else {
+            Sensors_Get_Boost_Voltage_Volts();
+        }
     }
 }

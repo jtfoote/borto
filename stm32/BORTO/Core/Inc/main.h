@@ -37,6 +37,17 @@ extern "C" {
 /* Exported types ------------------------------------------------------------*/
 /* USER CODE BEGIN ET */
 
+typedef enum {
+    STATE_STANDBY = 0,
+    STATE_CHARGING,
+    STATE_DISCHARGING,
+    STATE_CHARGED,
+    STATE_ERROR,
+    STATE_SHUTDOWN
+} SystemState_t;
+
+extern volatile SystemState_t system_state;
+
 /* USER CODE END ET */
 
 /* Exported constants --------------------------------------------------------*/
@@ -67,10 +78,20 @@ void Error_Handler(void);
 #define RCC_OSC_IN_GPIO_Port GPIOF
 #define RCC_OSC_OUT_Pin GPIO_PIN_1
 #define RCC_OSC_OUT_GPIO_Port GPIOF
+#define CURRENT_ADC_Pin GPIO_PIN_0
+#define CURRENT_ADC_GPIO_Port GPIOA
+#define BUCK_VOLTAGE_ADC_Pin GPIO_PIN_1
+#define BUCK_VOLTAGE_ADC_GPIO_Port GPIOA
 #define LPUART1_TX_Pin GPIO_PIN_2
 #define LPUART1_TX_GPIO_Port GPIOA
 #define LPUART1_RX_Pin GPIO_PIN_3
 #define LPUART1_RX_GPIO_Port GPIOA
+#define GRID_DETECT_Pin GPIO_PIN_6
+#define GRID_DETECT_GPIO_Port GPIOA
+#define BUCK_T__Pin GPIO_PIN_7
+#define BUCK_T__GPIO_Port GPIOA
+#define BUCK_T_A8_Pin GPIO_PIN_8
+#define BUCK_T_A8_GPIO_Port GPIOA
 #define T_SWDIO_Pin GPIO_PIN_13
 #define T_SWDIO_GPIO_Port GPIOA
 #define T_SWCLK_Pin GPIO_PIN_14

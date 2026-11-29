@@ -6,6 +6,7 @@
  */
 
 #include "inverter.h"
+#include "stm_to_rasp_pi.h"
 
 /* ============================================================================
  * State Machine & Private Variables
@@ -42,13 +43,19 @@ static const uint16_t sine_table_quarter[QUARTER_SAMPLES] = {
  */
 
 static uint16_t get_sine_duty(uint16_t step) {
+    uint16_t base_duty;
     if (step < QUARTER_SAMPLES) {
-        // Ramp UP: Read forward (0 to 84)
-        return sine_table_quarter[step];
+        base_duty = sine_table_quarter[step];
     } else {
-        // Ramp DOWN: Read backward (84 down to 0)
-        return sine_table_quarter[(ACTIVE_STEPS - 1) - step];
+        base_duty = sine_table_quarter[(ACTIVE_STEPS - 1) - step];
     }
+
+    // Use borto_data[INVERTER].setpoint as modulation index (0 to 1000 = 0.0% to 100.0%)
+    uint16_t mod = borto_data[INVERTER].setpoint;
+    if (mod > 1000) mod = 1000;
+
+    borto_data[INVERTER].duty_cycle = mod;
+    return (uint16_t)(((uint32_t)base_duty * mod) / 1000U);
 }
 
 /* ============================================================================
@@ -69,13 +76,17 @@ void Inverter_Init(TIM_HandleTypeDef *htim) {
 void Inverter_Start(void) {
     if (inverter_htim == NULL) return;
 
-    // Enable PWM generation on all 4 independent channels
+    // Default to 100% modulation if setpoint hasn't been configured
+    if (borto_data[INVERTER].setpoint == 0) {
+        borto_data[INVERTER].setpoint = 1000;
+    }
+    borto_data[INVERTER].duty_cycle = borto_data[INVERTER].setpoint;
+
     HAL_TIM_PWM_Start(inverter_htim, TIM_CHANNEL_1);
     HAL_TIM_PWM_Start(inverter_htim, TIM_CHANNEL_2);
     HAL_TIM_PWM_Start(inverter_htim, TIM_CHANNEL_3);
     HAL_TIM_PWM_Start(inverter_htim, TIM_CHANNEL_4);
 
-    // Enable timer update interrupt for 60 Hz sine table execution
     HAL_TIM_Base_Start_IT(inverter_htim);
 }
 
@@ -92,6 +103,8 @@ void Inverter_Stop(void) {
     __HAL_TIM_SET_COMPARE(inverter_htim, TIM_CHANNEL_2, 0);
     __HAL_TIM_SET_COMPARE(inverter_htim, TIM_CHANNEL_3, 0);
     __HAL_TIM_SET_COMPARE(inverter_htim, TIM_CHANNEL_4, 0);
+
+    borto_data[INVERTER].duty_cycle = 0;
 }
 
 /* ============================================================================

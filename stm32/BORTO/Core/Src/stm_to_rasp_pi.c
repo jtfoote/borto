@@ -7,10 +7,10 @@
 
 int validate_data(BORTOData_t *data) {
     // First check if device is in error. If so, the 'status' field should be set to ERROR and the 'error' field should not be NO_ERROR. Otherwise, the 'status' field should be set to CHARGING_OK or DISCHARGING_OK and the 'error' field should be NO_ERROR.
-    if (data->status == ERROR && data->error == NO_ERROR) {
+    if (data->status == STATUS_ERROR && data->error == NO_ERROR) {
         return 1; // Invalid: status is ERROR but error is NO_ERROR
     }
-    if (data->status != ERROR && data->error != NO_ERROR) {
+    if (data->status != STATUS_ERROR && data->error != NO_ERROR) {
         return 2; // Invalid: status is not ERROR but error is not NO_ERROR
     }
     // Next, verify that the location matches the datatype sent

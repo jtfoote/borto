@@ -8,11 +8,11 @@
 #include "buck_converter.h"
 #include "pi_controller.h"
 #include "sensors.h"
+#include "stm_to_rasp_pi.h"
 
 // Private PI Controller instances for the Buck stage
 static PI_Controller buck_voltage_ctrl;
 static PI_Controller buck_current_ctrl;
-static float target_battery_voltage = 27.9f; // 24V SLA charge target
 
 volatile float buckdebug_measured_current = 0.0f;
 volatile float buckdebug_measured_voltage = 0.0f;
@@ -22,7 +22,7 @@ volatile float buckdebug_duty_cycle = 0.0f;
 // Call this inside Buck_Init() or from main.c
 void Buck_PI_Init(void) {
     // Outer Voltage Loop: Outputs 0.0A to 2.0A target current
-    PI_Init(&buck_voltage_ctrl, 2.5f, 60.0f, 0.0f, 2.0f, 0.00005f);
+    PI_Init(&buck_voltage_ctrl, 2.5f, 60.0f, 0.0f, 1.0f, 0.00005f);
 
     // Inner Current Loop: Outputs 5.0% to 90.0% PWM duty cycle
     PI_Init(&buck_current_ctrl, 2.5f, 60.0f, BUCK_MIN_DUTY_PCT, BUCK_MAX_DUTY_PCT, 0.00005f);
@@ -34,12 +34,21 @@ void Buck_Control_Task(void) {
     float measured_current = Sensors_Get_Buck_Current_Amps();
     float measured_voltage = Sensors_Get_Buck_Voltage_Volts();
 
-    float commanded_current = PI_Update(&buck_voltage_ctrl, target_battery_voltage, measured_voltage);
-    float new_duty_cycle = PI_Update(&buck_current_ctrl, commanded_current, measured_current);
+    // Read dynamic voltage setpoint from borto_data[DC1] (mV -> V)
+    float target_voltage = (float)borto_data[DC1].setpoint * 0.001f;
+
+    // Optional: dynamically update max current clamp from borto_data[BATTERY] (mA -> A)
+    buck_voltage_ctrl.out_max = (float)borto_data[BATTERY].setpoint * 0.001f;
+
+    float commanded_current = PI_Update(&buck_voltage_ctrl, target_voltage, measured_voltage);
+    float new_duty_cycle    = PI_Update(&buck_current_ctrl, commanded_current, measured_current);
 
     buckdebug_measured_current = measured_current;
     buckdebug_measured_voltage = measured_voltage;
-    buckdebug_duty_cycle = new_duty_cycle;
+    buckdebug_duty_cycle       = new_duty_cycle;
+
+    // Store duty cycle in tenths of percent for Pi telemetry
+    borto_data[DC1].duty_cycle = (uint16_t)(new_duty_cycle * 10.0f);
 
     Buck_SetDutyCycle(new_duty_cycle);
 }

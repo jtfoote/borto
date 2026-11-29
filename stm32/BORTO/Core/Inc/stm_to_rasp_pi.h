@@ -34,7 +34,8 @@ typedef enum {
     CHARGING,
     DISCHARGING,
     CHARGED,
-//    ERROR,
+    STATUS_ERROR,
+	STANDBY
 } Status_t;
 
 typedef enum {
@@ -94,5 +95,7 @@ int validate_data(BORTOData_t *data);
 int send_data_to_pi(UART_HandleTypeDef *huart, char *buffer, uint16_t buffer_size, BORTOData_t *data);
 
 int parse_command_from_pi(const char *rx_buffer, BORTOCommand_t *cmd_out);
+
+extern BORTOData_t borto_data[5];
 
 #endif

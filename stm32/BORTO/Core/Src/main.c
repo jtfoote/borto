@@ -26,6 +26,8 @@
 #include "buck_converter.h"
 #include "sensors.h"
 #include "inverter.h"
+#include "stm_to_rasp_pi.h"
+#include "stm32g4xx_hal_conf.h"
 
 //#include "stm_to_rasp_pi.h"
 #include <string.h>
@@ -60,14 +62,14 @@ UART_HandleTypeDef huart3;
 
 /* USER CODE BEGIN PV */
 // Initializing borto_data structure with default values
-/*BORTOData_t borto_data[5] = {
-    { .location = DC1,       .status = CHARGING_OK, .error = NO_ERROR, .setpoint = 28800, .sensor_slope = 1000, .sensor_offset = 0 },
-    { .location = BATTERY,   .status = CHARGING_OK, .error = NO_ERROR, .setpoint = 1000,  .sensor_slope = 1000, .sensor_offset = 0 },
-    { .location = DC2,       .status = CHARGING_OK, .error = NO_ERROR, .setpoint = 39600, .sensor_slope = 1000, .sensor_offset = 0 },
-    { .location = INVERTER,  .status = CHARGING_OK, .error = NO_ERROR, .setpoint = 0,     .sensor_slope = 1000, .sensor_offset = 0 },
-    { .location = ENCLOSURE, .status = CHARGING_OK, .error = NO_ERROR, .setpoint = 0,     .sensor_slope = 1000, .sensor_offset = 0 }
+BORTOData_t borto_data[5] = {
+    { .location = DC1,       .status = CHARGING, .error = NO_ERROR, .setpoint = 27900, .sensor_slope = 11000, .sensor_offset = 0    },
+    { .location = BATTERY,   .status = CHARGING, .error = NO_ERROR, .setpoint = 2000,  .sensor_slope = 528,   .sensor_offset = 1650 },
+    { .location = DC2,       .status = CHARGING, .error = NO_ERROR, .setpoint = 39600, .sensor_slope = 18300, .sensor_offset = 0    },
+    { .location = INVERTER,  .status = CHARGING, .error = NO_ERROR, .setpoint = 0,     .sensor_slope = 1000,  .sensor_offset = 0    },
+    { .location = ENCLOSURE, .status = CHARGING, .error = NO_ERROR, .setpoint = 0,     .sensor_slope = 1000,  .sensor_offset = 0    }
 };
-*/
+
 // 2. UART RX Interrupt buffers and flags
 #define RX_BUFFER_SIZE 64
 uint8_t uart_rx_byte;                        // Single byte buffer for HAL_UART_Receive_IT
@@ -76,9 +78,12 @@ char uart_cmd_ready_buf[RX_BUFFER_SIZE];     // Holds the completed string for m
 volatile uint8_t uart_rx_idx = 0;
 volatile uint8_t pi_cmd_ready = 0;           // Flag: 1 = new command waiting to be parsed
 
-//BORTOCommand_t incoming_pi_cmd;
-//OperatingMode_t current_operating_mode = MODE_CHARGE;
-//uint8_t system_shutdown_latched = 0;
+BORTOCommand_t incoming_pi_cmd;
+OperatingMode_t current_operating_mode = MODE_CHARGE;
+uint8_t system_shutdown_latched = 0;
+
+volatile SystemState_t system_state = STATE_STANDBY;
+volatile uint8_t grid_detected = 0;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -91,6 +96,10 @@ static void MX_TIM8_Init(void);
 static void MX_ADC2_Init(void);
 static void MX_USART3_UART_Init(void);
 /* USER CODE BEGIN PFP */
+
+void process_pi_command(BORTOCommand_t *cmd);
+void System_State_Machine(void);
+static void set_all_status(Status_t new_status);
 
 /* USER CODE END PFP */
 
@@ -117,6 +126,8 @@ int main(void)
 
   /* USER CODE BEGIN Init */
 
+  /* USER CODE END Init */
+
   /* Configure the system clock */
   SystemClock_Config();
 
@@ -134,21 +145,19 @@ int main(void)
   MX_USART3_UART_Init();
   /* USER CODE BEGIN 2 */
 
-  /* MCU Configuration --------------------------------------------------------*/
-    // 1. Bind TIM1 handle to the Buck Converter module
-  	Boost_Init(&htim1);
-  	Boost_PI_Init();
-    Boost_Start();
+      Boost_Init(&htim1);
+      Boost_PI_Init();
 
+      Buck_Init(&htim1);
+      Buck_PI_Init();
 
-    Buck_Init(&htim1);
-    Buck_PI_Init();
-    Buck_Start();
+      Inverter_Init(&htim8);
 
-    Sensors_Init_Start(&hadc1);
-    Sensors_Init_Start_Boost(&hadc2);
+      Sensors_Init_Start(&hadc1);
+      Sensors_Init_Start_Boost(&hadc2);
 
-    HAL_UART_Receive_IT(&huart3, &uart_rx_byte, 1); // Start UART RX interrupt for receiving commands from Raspberry Pi
+      HAL_UART_Receive_IT(&huart3, &uart_rx_byte, 1);
+
 
   /* USER CODE END 2 */
 
@@ -156,7 +165,7 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   while (1)
   {
-    /*if (pi_cmd_ready) {
+    if (pi_cmd_ready) {
         pi_cmd_ready = 0; // Reset the flag
         int parse_result = parse_command_from_pi(uart_cmd_ready_buf, &incoming_pi_cmd);
         if (parse_result == 0) {
@@ -166,9 +175,12 @@ int main(void)
             // Handle parsing error (e.g., log it, send error response, etc.)
         }
 
-    }*/
+    }
+
+    System_State_Machine();
+        HAL_Delay(10);
     /* USER CODE END WHILE */
-    
+
     /* USER CODE BEGIN 3 */
   }
   /* USER CODE END 3 */
@@ -630,66 +642,152 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Alternate = GPIO_AF12_LPUART1;
   HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
+  /*Configure GPIO pin : GRID_DETECT_Pin */
+  GPIO_InitStruct.Pin = GRID_DETECT_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  HAL_GPIO_Init(GRID_DETECT_GPIO_Port, &GPIO_InitStruct);
+
   /* USER CODE BEGIN MX_GPIO_Init_2 */
 
   /* USER CODE END MX_GPIO_Init_2 */
 }
 
 /* USER CODE BEGIN 4 */
-/*
-// Executes parsed command from the Raspberry Pi and updates the borto_data structure
+
+static void set_all_status(Status_t new_status) {
+    for (int i = 0; i <= ENCLOSURE; i++) {
+        borto_data[i].status = new_status;
+    }
+}
+
+void System_State_Machine(void) {
+    static SystemState_t prev_state = STATE_SHUTDOWN; // Forces initial entry actions
+    grid_detected = Sensors_Is_Grid_Detected();
+
+    // Run entry actions only when the state actually changes
+    uint8_t state_changed = (system_state != prev_state);
+    prev_state = system_state;
+
+    switch (system_state) {
+
+        case STATE_STANDBY:
+            if (state_changed) {
+                Buck_Stop();
+                Boost_Stop();
+                Inverter_Stop();
+                set_all_status(STANDBY);
+            }
+            break;
+
+        case STATE_CHARGING:
+            if (state_changed) {
+                Boost_Stop();
+                Inverter_Stop();
+                Buck_Start();
+                set_all_status(CHARGING);
+            }
+            // Auto-failover to discharging if grid drops
+            if (!grid_detected) {
+                system_state = STATE_DISCHARGING;
+            }
+            break;
+
+        case STATE_DISCHARGING:
+            if (state_changed) {
+                Buck_Stop();
+                Boost_Start();
+                Inverter_Start();
+                set_all_status(DISCHARGING);
+            }
+            break;
+
+        case STATE_CHARGED:
+            if (state_changed) {
+                Buck_Stop();
+                Boost_Stop();
+                Inverter_Stop();
+                set_all_status(CHARGED);
+            }
+            break;
+
+        case STATE_ERROR:
+            if (state_changed) {
+                Buck_Stop();
+                Boost_Stop();
+                Inverter_Stop();
+                set_all_status(STATUS_ERROR);
+            }
+            break;
+
+        case STATE_SHUTDOWN:
+        default:
+            if (state_changed) {
+                Buck_Stop();
+                Boost_Stop();
+                Inverter_Stop();
+                set_all_status(STANDBY);
+            }
+            break;
+    }
+}
+
+
+
+// Executes parsed command from the Raspberry Pi and updates borto_data / system_state
 void process_pi_command(BORTOCommand_t *cmd) {
   if (cmd == NULL) return;
 
-  switch (cmd->command_type) {
+  switch (cmd->cmd_type) {
     case CMD_SET_PARAM:
-      // cmd->target is of type Location_t (0=DC1, 1=BATTERY, 2=DC2, 3=INVERTER, 4=ENCLOSURE)
+      // cmd->target is Location_t (0=DC1, 1=BATTERY, 2=DC2, 3=INVERTER, 4=ENCLOSURE)
       if (cmd->target <= ENCLOSURE) {
-        borto_data[cmd->target].setpoint = cmd->setpoint;
-        borto_data[cmd->target].sensor_slope = cmd->sensor_slope;
+        borto_data[cmd->target].setpoint      = cmd->setpoint;
+        borto_data[cmd->target].sensor_slope  = cmd->sensor_slope;
         borto_data[cmd->target].sensor_offset = cmd->sensor_offset;
       }
       break;
+
     case CMD_SET_MODE:
-      current_operating_mode = (OperatingMode_t)cmd->target; // target is OperatingMode_t
-      // Sets the same operating mode for all locations
-      for (int i = 0; i <= ENCLOSURE; i++) {
-          if (current_operating_mode == MODE_STANDBY) {
-              borto_data[i].status = STANDBY;
-          } else if (current_operating_mode == MODE_CHARGE) {
-              borto_data[i].status = CHARGING;
-          } else if (current_operating_mode == MODE_DISCHARGE) {
-              borto_data[i].status = DISCHARGING;
-          }
+      // Ignore mode changes if the system is latched in error or shutdown
+      if (system_state == STATE_ERROR || system_state == STATE_SHUTDOWN) break;
+
+      current_operating_mode = (OperatingMode_t)cmd->target;
+      if (current_operating_mode == MODE_STANDBY) {
+        system_state = STATE_STANDBY;
+      } else if (current_operating_mode == MODE_CHARGE) {
+        system_state = STATE_CHARGING;
+      } else if (current_operating_mode == MODE_DISCHARGE) {
+        system_state = STATE_DISCHARGING;
       }
       break;
+
     case CMD_SYS_ACTION:
       // cmd->target is SysAction_t (0=CLEAR_FAULT, 1=REBOOT_MCU, 2=SHUTDOWN)
       switch (cmd->target) {
         case SYS_CLEAR_FAULT:
           system_shutdown_latched = 0;
-          // Clear all errors in borto_data
           for (int i = 0; i <= ENCLOSURE; i++) {
-              borto_data[i].error = NO_ERROR;
+            borto_data[i].error = NO_ERROR;
           }
+          system_state = STATE_STANDBY;
           break;
+
         case SYS_REBOOT_MCU:
-          NVIC_SystemReset(); // Trigger a system reset
+          NVIC_SystemReset();
           break;
+
         case SYS_SHUTDOWN:
-          system_shutdown_latched = 1; // Set a flag to indicate shutdown
-          borto_data[DC1].duty_cycle = 0;
-          borto_data[DC2].duty_cycle = 0;
-          borto_data[INVERTER].duty_cycle = 0;
-          // TODO: All hardware timers should be stopped here!!
+          system_shutdown_latched = 1;
+          system_state = STATE_SHUTDOWN;
           break;
+
         default:
-          // Handle unknown system action if necessary
           break;
       }
       break;
+
     default:
-      // Handle unknown command type if necessary
       break;
   }
 }
@@ -697,11 +795,12 @@ void process_pi_command(BORTOCommand_t *cmd) {
 // UART RX Complete Interrupt Callback
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
   if (huart->Instance == USART3) { // Check if the interrupt is from USART3
-    if (uart_rx_byte == '\n') { // End of command
-      uart_cmd_ready_buf[uart_rx_idx] = '\0'; // Null-terminate the string
-      pi_cmd_ready = 1; // Set flag to indicate a new command is ready
-      uart_rx_idx = 0; // Reset index for next command
-    } else if (uart_rx_byte != '\r') { // Ignore carriage return
+	  if (uart_rx_byte == '\n') {
+	        memcpy(uart_cmd_ready_buf, uart_rx_working_buf, uart_rx_idx);
+	        uart_cmd_ready_buf[uart_rx_idx] = '\0';
+	        pi_cmd_ready = 1;
+	        uart_rx_idx = 0;
+	      } else if (uart_rx_byte != '\r') { // Ignore carriage return
       if (uart_rx_idx < RX_BUFFER_SIZE - 1) { // Prevent buffer overflow
         uart_rx_working_buf[uart_rx_idx++] = uart_rx_byte; // Store received byte
       }
@@ -719,7 +818,7 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart) {
     HAL_UART_Receive_IT(huart, &uart_rx_byte, 1); // Restart UART RX interrupt
   }
 }
-*/
+
 /* USER CODE END 4 */
 
 /**

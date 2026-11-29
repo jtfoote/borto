@@ -8,12 +8,12 @@
 #include "boost_converter.h"
 #include "pi_controller.h"
 #include "sensors.h"
+#include "stm_to_rasp_pi.h"
 
 static TIM_HandleTypeDef *boost_htim = NULL;
 
 // Private PI Controller instance for the Boost stage
 static PI_Controller boost_voltage_ctrl;
-static float target_boost_voltage = 33.941f; // Target DC link for inverter
 
 volatile float debug_boost_voltage = 0.0f;
 volatile float debug_boost_duty_cycle = 0.0f;
@@ -30,11 +30,18 @@ void Boost_PI_Init(void) {
 
 void Boost_Control_Task(void) {
     float measured_voltage = Sensors_Get_Boost_Voltage_Volts();
-    float new_duty_cycle = PI_Update(&boost_voltage_ctrl, target_boost_voltage, measured_voltage);
 
+    // Read dynamic voltage setpoint from borto_data[DC2] (mV -> V)
+    float target_voltage = (float)borto_data[DC2].setpoint * 0.001f;
 
-    debug_boost_voltage = measured_voltage;
+    float new_duty_cycle = PI_Update(&boost_voltage_ctrl, target_voltage, measured_voltage);
+
+    debug_boost_voltage    = measured_voltage;
     debug_boost_duty_cycle = new_duty_cycle;
+
+    // Store duty cycle in tenths of percent for Pi telemetry (e.g., 25.5% -> 255)
+    borto_data[DC2].duty_cycle = (uint16_t)(new_duty_cycle * 10.0f);
+
     Boost_SetDutyCycle(new_duty_cycle);
 }
 
@@ -56,10 +63,11 @@ void Boost_Start(void) {
 void Boost_Stop(void) {
     if (boost_htim == NULL) return;
 
-    // Safely turn off both Channel 2 outputs
     HAL_TIMEx_PWMN_Stop(boost_htim, TIM_CHANNEL_2);
     HAL_TIM_PWM_Stop(boost_htim, TIM_CHANNEL_2);
     __HAL_TIM_SET_COMPARE(boost_htim, TIM_CHANNEL_2, 0);
+
+    borto_data[DC2].duty_cycle = 0;
 }
 
 void Boost_SetDutyCycle(float duty_percent) {
