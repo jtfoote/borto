@@ -37,8 +37,8 @@ static float filt_buck_voltage  = 24.0f;  // Pre-seeded near 24V target
 static float filt_boost_voltage = 33.9f;  // Pre-seeded near 33.9V target
 
 // --- Smoothing Factors (0.0 to 1.0) ---
-#define ALPHA_CURRENT   0.50f  // Light filter for fast inner current loop
-#define ALPHA_VOLTAGE   0.05f  // Moderate filter for outer voltage loops
+#define ALPHA_CURRENT   0.25f  // Light filter for fast inner current loop
+#define ALPHA_VOLTAGE   0.10f  // Moderate filter for outer voltage loops
 
 
 
@@ -130,21 +130,35 @@ uint8_t Sensors_Is_Grid_Detected(void) {
     return (HAL_GPIO_ReadPin(GRID_DETECT_GPIO_Port, GRID_DETECT_Pin) == GPIO_PIN_SET) ? 1U : 0U;
 }
 
-void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef* hadc) {
+void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc) {
     if (hadc->Instance == ADC1) {
+        float buck_v = Sensors_Get_Buck_Voltage_Volts();
+        float batt_i = Sensors_Get_Buck_Current_Amps();
+
+        borto_data[DC1].voltage     = (uint16_t)(buck_v * 1000.0f);
+        borto_data[BATTERY].current = (int16_t)(batt_i * 1000.0f);
+        grid_detected               = Sensors_Is_Grid_Detected();
+
         if (system_state == STATE_CHARGING) {
             Buck_Control_Task();
-        } else {
-            // Keep telemetry updated without driving PWM
-            Sensors_Get_Buck_Current_Amps();
-            Sensors_Get_Buck_Voltage_Volts();
         }
     }
     else if (hadc->Instance == ADC2) {
-        if (system_state == STATE_DISCHARGING) {
-            Boost_Control_Task();
+        float boost_v = Sensors_Get_Boost_Voltage_Volts();
+        borto_data[DC2].voltage = (uint16_t)(boost_v * 1000.0f);
+
+        // Estimate battery voltage from Boost output + duty cycle (or M4 body diode in Standby)
+        float est_batt_v = 0.0f;
+        if (system_state == STATE_STANDBY || system_state == STATE_ERROR || system_state == STATE_SHUTDOWN) {
+            est_batt_v = (boost_v > 1.0f) ? (boost_v + 0.7f) : 0.0f;
         } else {
-            Sensors_Get_Boost_Voltage_Volts();
+            float boost_duty = (float)borto_data[DC2].duty_cycle * 0.001f; // %*10 -> decimal
+            est_batt_v = boost_v * (1.0f - boost_duty);
+        }
+        borto_data[BATTERY].voltage = (uint16_t)(est_batt_v * 1000.0f);
+
+        if (system_state == STATE_CHARGING || system_state == STATE_DISCHARGING || system_state == STATE_CHARGED) {
+            Boost_Control_Task();
         }
     }
 }

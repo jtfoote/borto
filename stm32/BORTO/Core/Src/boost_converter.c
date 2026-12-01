@@ -62,12 +62,10 @@ void Boost_Start(void) {
 
 void Boost_Stop(void) {
     if (boost_htim == NULL) return;
-
     HAL_TIMEx_PWMN_Stop(boost_htim, TIM_CHANNEL_2);
     HAL_TIM_PWM_Stop(boost_htim, TIM_CHANNEL_2);
     __HAL_TIM_SET_COMPARE(boost_htim, TIM_CHANNEL_2, 0);
-
-    borto_data[DC2].duty_cycle = 0;
+    __HAL_TIM_ENABLE(boost_htim); // Keep TIM1 running for ADC/DMA triggers in Standby
 }
 
 void Boost_SetDutyCycle(float duty_percent) {

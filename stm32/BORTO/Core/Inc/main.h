@@ -47,6 +47,7 @@ typedef enum {
 } SystemState_t;
 
 extern volatile SystemState_t system_state;
+extern volatile uint8_t grid_detected;
 
 /* USER CODE END ET */
 

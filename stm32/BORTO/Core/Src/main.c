@@ -63,8 +63,8 @@ UART_HandleTypeDef huart3;
 /* USER CODE BEGIN PV */
 // Initializing borto_data structure with default values
 BORTOData_t borto_data[5] = {
-    { .location = DC1,       .status = CHARGING, .error = NO_ERROR, .setpoint = 27900, .sensor_slope = 11000, .sensor_offset = 0    },
-    { .location = BATTERY,   .status = CHARGING, .error = NO_ERROR, .setpoint = 2000,  .sensor_slope = 528,   .sensor_offset = 1650 },
+    { .location = DC1,       .status = CHARGING, .error = NO_ERROR, .setpoint = 27900, .sensor_slope = 10819, .sensor_offset = 0    },
+    { .location = BATTERY,   .status = CHARGING, .error = NO_ERROR, .setpoint = 500,  .sensor_slope = 293,   .sensor_offset = 1688 },
     { .location = DC2,       .status = CHARGING, .error = NO_ERROR, .setpoint = 39600, .sensor_slope = 18300, .sensor_offset = 0    },
     { .location = INVERTER,  .status = CHARGING, .error = NO_ERROR, .setpoint = 0,     .sensor_slope = 1000,  .sensor_offset = 0    },
     { .location = ENCLOSURE, .status = CHARGING, .error = NO_ERROR, .setpoint = 0,     .sensor_slope = 1000,  .sensor_offset = 0    }
@@ -145,19 +145,19 @@ int main(void)
   MX_USART3_UART_Init();
   /* USER CODE BEGIN 2 */
 
-      Boost_Init(&htim1);
-      Boost_PI_Init();
+  Boost_Init(&htim1);
+  Boost_PI_Init();
 
-      Buck_Init(&htim1);
-      Buck_PI_Init();
+  Buck_Init(&htim1);
+  Buck_PI_Init();
 
-      Inverter_Init(&htim8);
+  Inverter_Init(&htim8);
 
-      Sensors_Init_Start(&hadc1);
-      Sensors_Init_Start_Boost(&hadc2);
+  HAL_TIM_Base_Start(&htim1);
+  Sensors_Init_Start(&hadc1);
+  Sensors_Init_Start_Boost(&hadc2);
 
-      HAL_UART_Receive_IT(&huart3, &uart_rx_byte, 1);
-
+  HAL_UART_Receive_IT(&huart3, &uart_rx_byte, 1);
 
   /* USER CODE END 2 */
 
@@ -178,7 +178,7 @@ int main(void)
     }
 
     System_State_Machine();
-        HAL_Delay(10);
+
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
@@ -662,10 +662,11 @@ static void set_all_status(Status_t new_status) {
 }
 
 void System_State_Machine(void) {
-    static SystemState_t prev_state = STATE_SHUTDOWN; // Forces initial entry actions
+    static SystemState_t prev_state = STATE_SHUTDOWN;
+    static uint8_t load_stage_running = 0;
+
     grid_detected = Sensors_Is_Grid_Detected();
 
-    // Run entry actions only when the state actually changes
     uint8_t state_changed = (system_state != prev_state);
     prev_state = system_state;
 
@@ -676,37 +677,53 @@ void System_State_Machine(void) {
                 Buck_Stop();
                 Boost_Stop();
                 Inverter_Stop();
+                load_stage_running = 0;
                 set_all_status(STANDBY);
             }
             break;
 
         case STATE_CHARGING:
             if (state_changed) {
-                Boost_Stop();
-                Inverter_Stop();
+                // Start Buck to charge battery + feed the 24V bus
+                Buck_PI_Init();
                 Buck_Start();
+
+                // Start Boost + Inverter to power the AC load (if not already running)
+                if (!load_stage_running) {
+                    Boost_PI_Init();
+                    Boost_Start();
+                    Inverter_Start();
+                    load_stage_running = 1;
+                }
                 set_all_status(CHARGING);
             }
-            // Auto-failover to discharging if grid drops
+            // Auto-failover to battery-only discharging if grid drops
             if (!grid_detected) {
+                Buck_Stop();
                 system_state = STATE_DISCHARGING;
             }
             break;
 
         case STATE_DISCHARGING:
             if (state_changed) {
+                // Stop Buck, but leave Boost + Inverter running seamlessly
                 Buck_Stop();
-                Boost_Start();
-                Inverter_Start();
+
+                if (!load_stage_running) {
+                    Boost_PI_Init();
+                    Boost_Start();
+                    Inverter_Start();
+                    load_stage_running = 1;
+                }
                 set_all_status(DISCHARGING);
             }
             break;
 
         case STATE_CHARGED:
             if (state_changed) {
+                // Battery full: stop Buck, keep powering load from battery/bus
+                // (or stop Boost/Inverter too if you want CHARGED to be idle)
                 Buck_Stop();
-                Boost_Stop();
-                Inverter_Stop();
                 set_all_status(CHARGED);
             }
             break;
@@ -716,6 +733,7 @@ void System_State_Machine(void) {
                 Buck_Stop();
                 Boost_Stop();
                 Inverter_Stop();
+                load_stage_running = 0;
                 set_all_status(STATUS_ERROR);
             }
             break;
@@ -726,6 +744,7 @@ void System_State_Machine(void) {
                 Buck_Stop();
                 Boost_Stop();
                 Inverter_Stop();
+                load_stage_running = 0;
                 set_all_status(STANDBY);
             }
             break;
