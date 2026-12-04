@@ -29,6 +29,7 @@ class STM32Comm:
             self.ser = serial.Serial(port, baud_rate, timeout=1)
             self.sim = 0
         except serial.SerialException:
+            print("WARNING: Hardware not found, entering simulation mode.", flush=True)
             self.ser = None
             self.sim = 1
 
@@ -36,6 +37,14 @@ class STM32Comm:
         self.sim_state = BORTO_STATUS.CHARGING.value
         self.sim_charged_ticks = 0
         self.sim_temp = 28.0
+        self.sim_overrides = {}
+
+    def read_message(self) -> str | None:
+        """Reads a newline-terminated telemetry packet from the STM32 if bytes are waiting."""
+        if not self.sim and self.ser and self.ser.in_waiting > 0:
+            line = self.ser.readline().decode("utf-8", errors="ignore").strip()
+            return line if line else None
+        return None
 
     def send_command(self, cmd_type: int, target: int, setpoint: float = 0.0, slope: float = 1.0, offset: float = 0.0) -> str:
         """Formats and transmits 'nc<cmd_type>,<target>,<v1>,<v2>,<v3>ec\\r\\n' to the STM32."""
@@ -49,14 +58,14 @@ class STM32Comm:
             # Update simulation state when user manually forces a mode or reboots
             if cmd_type == CMD_TYPE.SET_MODE.value:
                 if target == STM_MODE.CHARGE.value:
-                    self.sim_state = BORTO_STATUS.CHARGING_OK.value
+                    self.sim_state = BORTO_STATUS.CHARGING.value
                 elif target == STM_MODE.DISCHARGE.value:
-                    self.sim_state = BORTO_STATUS.DISCHARGING_OK.value
+                    self.sim_state = BORTO_STATUS.DISCHARGING.value
                 elif target == STM_MODE.STANDBY.value:
                     self.sim_state = BORTO_STATUS.CHARGED.value
             elif cmd_type == CMD_TYPE.SYS_ACTION.value and target == SYS_ACTION.REBOOT_MCU.value:
                 self.sim_soc = 0.0
-                self.sim_state = BORTO_STATUS.CHARGING_OK.value
+                self.sim_state = BORTO_STATUS.CHARGING.value
 
         packet = f"nc{cmd_type},{target},{v1},{v2},{v3}ec\r\n"
         if not self.sim and self.ser:
@@ -158,23 +167,28 @@ class STM32Comm:
             case LOCATION.ENCLOSURE.value: # 4
                 temp = int(random.gauss(self.sim_temp, 0.03) * 10)
             case _:
-                raise Exception(f"'{location}' is not a valid location.")
+                raise STMStringException(f"'{location}' is not a valid location.", 7)
+
+        if location in self.sim_overrides:
+            setpoint = self.sim_overrides[location]["setpoint"]
+            slope = self.sim_overrides[location]["slope"]
+            offset = self.sim_overrides[location]["offset"]
 
         return f"ne{location},{status},{error},{voltage},{current},{temp},{duty_cycle},{setpoint},{slope},{offset}ee"
 
     @staticmethod
     def parse_message(message: str) -> tuple[SystemMetric, int]:
         message = message.strip()
-        
+
         if not message.startswith('ne') or not message.endswith('ee'):
             raise STMStringException("Invalid string wrapper.", 1)
-        
+
         payload = message[2:-2]
         parts = payload.split(',')
-        
+
         if len(parts) != 10:
             raise STMStringException(f"Invalid field count: expected 10, got {len(parts)}", 2)
-            
+
         try:
             location = int(parts[0])
             status = int(parts[1])
@@ -196,9 +210,9 @@ class STM32Comm:
 
         # Convert raw integers into standard float units (V, A, °C, %)
         duty_cycle = duty_cycle_dp / 10.0
-        setpoint = setpoint_raw / 1000.0 # Converts mV or mA to V or A
-        sensor_slope = float(slope_raw)
-        sensor_offset = float(offset_raw)
+        setpoint = setpoint_raw / 1000.0      # Converts mV or mA to V or A
+        sensor_slope = slope_raw / 1000.0     # Scaled x1000 on STM32
+        sensor_offset = offset_raw / 1000.0   # Scaled x1000 on STM32
 
         # Assign primary metrics based on location enum
         match location:
