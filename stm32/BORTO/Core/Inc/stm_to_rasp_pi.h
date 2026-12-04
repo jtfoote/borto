@@ -83,10 +83,10 @@ typedef enum {
 
 typedef struct {
     CommandType_t cmd_type;
-    uint8_t target;         // Location_t (if CMD_SET_PARAM), OperatingMode_t (if CMD_SET_MODE), or SysAction_t (if CMD_SYS_ACTION)
-    int16_t setpoint;       // val1: in mV or mA
-    int16_t sensor_slope;   // val2: scaled x1000
-    int16_t sensor_offset;  // val3: scaled x1000
+    uint8_t target;
+    uint16_t setpoint;      // Changed from int16_t -> uint16_t (0..65535 mV or mA)
+    int16_t sensor_slope;   // val2: scaled x1000 (-32768..32767)
+    int16_t sensor_offset;  // val3: scaled x1000 (-32768..32767)
 } BORTOCommand_t;
 
 // Function prototypes

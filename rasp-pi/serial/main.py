@@ -12,6 +12,14 @@ STATUS_LABELS = {
     BORTO_STATUS.DISCHARGING.value: "DISCHARGE",
     BORTO_STATUS.CHARGED.value: "CHARGED",
     BORTO_STATUS.ERROR.value: "ERROR",
+    BORTO_STATUS.STANDBY.value: "STANDBY",
+}
+
+MODE_LABELS = {
+    "auto_tou": "Auto TOU",
+    "ups_backup": "UPS Backup",
+    "force_charge": "Force Chg",
+    "force_discharge": "Force Dis",
 }
 
 def is_time_in_window(now_str: str, start_str: str, end_str: str) -> bool:
@@ -44,13 +52,23 @@ def evaluate_tou_desired_mode(cfg: SystemConfig) -> int:
 
     return STM_MODE.STANDBY.value
 
+def estimate_sla_soc(voltage_v: float, status: int) -> int:
+    """Estimates 24V SLA State of Charge (0-100%) from bus voltage."""
+    if status == BORTO_STATUS.CHARGED.value:
+        return 100
+    # 24V SLA rough voltage window: 23.0V (0%) to 27.9V (100% under charge) / 25.6V (resting/discharge)
+    v_min, v_max = (23.5, 27.9) if status == BORTO_STATUS.CHARGING.value else (22.6, 25.6)
+    pct = int(round(((voltage_v - v_min) / (v_max - v_min)) * 100.0))
+    return max(0, min(100, pct))
+
 def sync_metric_to_lcd(lcd: LCDController, metric: SystemMetric):
     """Updates LCDController properties from incoming STM32 telemetry."""
-    lcd.status = STATUS_LABELS.get(metric.status, "UNKNOWN")
+    lcd.status = STATUS_LABELS.get(metric.status, f"STATE {metric.status}")
 
     if metric.value_location == LOCATION.DC1.value:
         if metric.voltage_value is not None:
             lcd.dc1_voltage = metric.voltage_value
+            lcd.battery_soc = estimate_sla_soc(metric.voltage_value, metric.status)
         if metric.duty_cycle is not None:
             lcd.dc1_pwm = metric.duty_cycle
     elif metric.value_location == LOCATION.DC2.value:
@@ -79,48 +97,68 @@ def main():
     tick = 0
     last_sent_mode = None
 
+    # Flush any stale half-transmitted UART bytes from boot before starting
+    if not stm32.sim and stm32.ser:
+        stm32.ser.reset_input_buffer()
+
     try:
         while True:
             db = SessionLocal()
             try:
-                # 1. Read incoming telemetry from STM32 (or generate simulated cycle packet)
+                # 1. Read incoming telemetry from STM32 (drain full burst) or generate 1 sim packet
+                messages = []
                 if stm32.sim:
-                    message = stm32.gen_message(tick % 5)
+                    messages.append(stm32.gen_message(tick % 5))
                 else:
-                    message = stm32.read_message()
+                    # Read up to 15 waiting lines per tick so 5-packet STM32 bursts never lag
+                    for _ in range(15):
+                        msg = stm32.read_message()
+                        if not msg:
+                            break
+                        messages.append(msg)
 
-                if message:
-                    result = stm32.parse_message(message)
-                    metric = result[0] if isinstance(result, tuple) else result
-                    if metric:
-                        db.add(metric)
-                        db.commit()
-                        sync_metric_to_lcd(lcd, metric)
+                metrics_added = False
+                for message in messages:
+                    try:
+                        result = stm32.parse_message(message)
+                        metric = result[0] if isinstance(result, tuple) else result
+                        if metric:
+                            db.add(metric)
+                            sync_metric_to_lcd(lcd, metric)
+                            metrics_added = True
+                    except STMStringException as e:
+                        print(f"[Serial Parse Warning] {e} | Raw: {message!r}", flush=True)
+
+                if metrics_added:
+                    db.commit()
 
                 # 2. Transmit any pending commands queued by the web UI
                 pending = db.query(STMCommand).filter(STMCommand.processed == 0).order_by(STMCommand.id).all()
                 for cmd in pending:
                     stm32.send_command(cmd.cmd_type, cmd.target, cmd.setpoint, cmd.sensor_slope, cmd.sensor_offset)
                     cmd.processed = 1
+                    # Keep last_sent_mode synced if the web UI explicitly sent a SET_MODE command
+                    if cmd.cmd_type == CMD_TYPE.SET_MODE.value:
+                        last_sent_mode = cmd.target
                 if pending:
                     db.commit()
 
                 # 3. Every 50 ticks (~5 seconds), evaluate TOU schedule on real hardware
-                if not stm32.sim and tick % 50 == 0:
+                if tick % 50 == 0:
                     cfg = db.query(SystemConfig).filter(SystemConfig.id == 1).first()
                     if cfg:
-                        desired_mode = evaluate_tou_desired_mode(cfg)
-                        if desired_mode != last_sent_mode:
-                            stm32.send_command(CMD_TYPE.SET_MODE.value, desired_mode)
-                            last_sent_mode = desired_mode
+                        lcd.tou_mode = MODE_LABELS.get(cfg.operating_mode, cfg.operating_mode)
+                        if not stm32.sim:
+                            desired_mode = evaluate_tou_desired_mode(cfg)
+                            if desired_mode != last_sent_mode:
+                                stm32.send_command(CMD_TYPE.SET_MODE.value, desired_mode)
+                                last_sent_mode = desired_mode
 
                 # 4. Refresh active LCD values & check inactivity return every 5 ticks (0.5s)
                 if tick % 5 == 0:
                     if not lcd.check_inactivity():
                         lcd.update_lcd()
 
-            except STMStringException as e:
-                print(f"[Serial Parse Warning] {e}", flush=True)
             except Exception as e:
                 print(f"[Serial Loop Error] {e}", flush=True)
                 db.rollback()
@@ -131,8 +169,7 @@ def main():
             time.sleep(0.1)
 
     except KeyboardInterrupt:
-        if stm32.ser:
-            stm32.ser.close()
+        stm32.close()
         lcd.close()
 
 if __name__ == "__main__":

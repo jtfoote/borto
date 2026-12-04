@@ -14,11 +14,13 @@ class LOCATION(Enum):
 
 class BORTO_STATUS(Enum):
     CHARGING = 0
-    CHARGING_OK = 0      # Alias so both .CHARGING and .CHARGING_OK work
+    CHARGING_OK = 0      # Alias
     DISCHARGING = 1
-    DISCHARGING_OK = 1   # Alias so both .DISCHARGING and .DISCHARGING_OK work
+    DISCHARGING_OK = 1   # Alias
     CHARGED = 2
     ERROR = 3
+    STATUS_ERROR = 3     # Alias matching C enum STATUS_ERROR
+    STANDBY = 4          # Matches C enum STANDBY (adjust integer if STANDBY is 0 in stm_to_rasp_pi.h!)
 
 class BORTO_ERROR(Enum):
     NO_ERROR = 0

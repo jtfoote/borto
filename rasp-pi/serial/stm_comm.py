@@ -46,23 +46,30 @@ class STM32Comm:
             return line if line else None
         return None
 
+    @staticmethod
+    def _clamp_uint16(val: int) -> int:
+        return max(0, min(65535, val))
+
+    @staticmethod
+    def _clamp_int16(val: int) -> int:
+        return max(-32768, min(32767, val))
+
     def send_command(self, cmd_type: int, target: int, setpoint: float = 0.0, slope: float = 1.0, offset: float = 0.0) -> str:
         """Formats and transmits 'nc<cmd_type>,<target>,<v1>,<v2>,<v3>ec\\r\\n' to the STM32."""
         if cmd_type == CMD_TYPE.SET_PARAM.value:
-            v1 = int(round(setpoint * 1000))
-            v2 = int(round(slope * 1000))
-            v3 = int(round(offset * 1000))
+            v1 = self._clamp_uint16(int(round(abs(setpoint) * 1000)))
+            v2 = self._clamp_int16(int(round(slope * 1000)))
+            v3 = self._clamp_int16(int(round(offset * 1000)))
             self.sim_overrides[target] = {"setpoint": v1, "slope": v2, "offset": v3}
         else:
             v1, v2, v3 = 0, 0, 0
-            # Update simulation state when user manually forces a mode or reboots
             if cmd_type == CMD_TYPE.SET_MODE.value:
                 if target == STM_MODE.CHARGE.value:
                     self.sim_state = BORTO_STATUS.CHARGING.value
                 elif target == STM_MODE.DISCHARGE.value:
                     self.sim_state = BORTO_STATUS.DISCHARGING.value
                 elif target == STM_MODE.STANDBY.value:
-                    self.sim_state = BORTO_STATUS.CHARGED.value
+                    self.sim_state = BORTO_STATUS.STANDBY.value
             elif cmd_type == CMD_TYPE.SYS_ACTION.value and target == SYS_ACTION.REBOOT_MCU.value:
                 self.sim_soc = 0.0
                 self.sim_state = BORTO_STATUS.CHARGING.value

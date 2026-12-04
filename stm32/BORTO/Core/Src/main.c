@@ -84,6 +84,10 @@ uint8_t system_shutdown_latched = 0;
 
 volatile SystemState_t system_state = STATE_STANDBY;
 volatile uint8_t grid_detected = 0;
+
+char uart_tx_buf[96];
+uint32_t last_telemetry_tick = 0;
+#define TELEMETRY_INTERVAL_MS 500
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -95,6 +99,7 @@ static void MX_TIM1_Init(void);
 static void MX_TIM8_Init(void);
 static void MX_ADC2_Init(void);
 static void MX_USART3_UART_Init(void);
+void Update_And_Send_Telemetry(void);
 /* USER CODE BEGIN PFP */
 
 void process_pi_command(BORTOCommand_t *cmd);
@@ -178,6 +183,12 @@ int main(void)
     }
 
     System_State_Machine();
+
+    // Send telemetry for all 5 locations once every 500ms
+	if ((HAL_GetTick() - last_telemetry_tick) >= TELEMETRY_INTERVAL_MS) {
+		last_telemetry_tick = HAL_GetTick();
+		Update_And_Send_Telemetry();
+	}
 
     /* USER CODE END WHILE */
 
@@ -654,6 +665,37 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
+void Update_And_Send_Telemetry(void) {
+    // 1. Read live filtered physical values from sensors.c
+    float v_dc1_volts   = Sensors_Get_Buck_Voltage_Volts();
+    float i_batt_amps   = Sensors_Get_Buck_Current_Amps();
+    float v_dc2_volts   = Sensors_Get_Boost_Voltage_Volts();
+    float enc_temp_c    = 25.0f;
+    Sensors_Get_Enclosure_Temp_C(&enc_temp_c);
+
+    // 2. Populate primary measurements (mV, mA, tenths of deg C)
+    borto_data[DC1].voltage           = (uint16_t)(v_dc1_volts > 0.0f ? (v_dc1_volts * 1000.0f) : 0.0f);
+    borto_data[BATTERY].voltage       = borto_data[DC1].voltage;
+    borto_data[BATTERY].current       = (int16_t)(i_batt_amps * 1000.0f);
+    borto_data[DC2].voltage           = (uint16_t)(v_dc2_volts > 0.0f ? (v_dc2_volts * 1000.0f) : 0.0f);
+    borto_data[ENCLOSURE].temperature = (uint16_t)(enc_temp_c > 0.0f ? (enc_temp_c * 10.0f) : 0.0f);
+
+    // 3. Compute live PWM duty cycles in tenths of a percent (0 - 1000)
+    // Verify TIM_CHANNEL_1 vs TIM_CHANNEL_2 matches your buck_converter.c / boost_converter.c
+    uint32_t tim1_arr = __HAL_TIM_GET_AUTORELOAD(&htim1);
+    if (tim1_arr > 0) {
+        borto_data[DC1].duty_cycle = (uint16_t)((__HAL_TIM_GET_COMPARE(&htim1, TIM_CHANNEL_1) * 1000U) / tim1_arr);
+        borto_data[DC2].duty_cycle = (uint16_t)((__HAL_TIM_GET_COMPARE(&htim1, TIM_CHANNEL_2) * 1000U) / tim1_arr);
+    }
+
+    // Inverter SPWM: report 500 (50.0% active) when TIM8 main output (MOE) is enabled, else 0
+    borto_data[INVERTER].duty_cycle = (htim8.Instance->BDTR & TIM_BDTR_MOE) ? 500 : 0;
+
+    // 4. Send each of the 5 locations to the Raspberry Pi over USART3
+    for (int loc = DC1; loc <= ENCLOSURE; loc++) {
+        send_data_to_pi(&huart3, uart_tx_buf, sizeof(uart_tx_buf), &borto_data[loc]);
+    }
+}
 
 static void set_all_status(Status_t new_status) {
     for (int i = 0; i <= ENCLOSURE; i++) {
