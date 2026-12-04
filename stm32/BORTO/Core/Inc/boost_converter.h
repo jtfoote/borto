@@ -18,7 +18,7 @@
 // - Maximum D (85%): Limits maximum theoretical boost ratio (Vout = Vin / (1 - D))
 //   to prevent extreme inductor saturation, output over-voltage, and driver UVLO.
 #define BOOST_MIN_DUTY_PCT   10.0f   // 5.0% minimum duty cycle
-#define BOOST_MAX_DUTY_PCT   50.0f  // 85.0% maximum duty cycle
+#define BOOST_MAX_DUTY_PCT   30.0f  // 85.0% maximum duty cycle
 
 /* ============================================================================
  * Function Prototypes

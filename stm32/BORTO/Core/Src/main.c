@@ -64,8 +64,8 @@ UART_HandleTypeDef huart3;
 // Initializing borto_data structure with default values
 BORTOData_t borto_data[5] = {
     { .location = DC1,       .status = CHARGING, .error = NO_ERROR, .setpoint = 27900, .sensor_slope = 10819, .sensor_offset = 0    },
-    { .location = BATTERY,   .status = CHARGING, .error = NO_ERROR, .setpoint = 500,  .sensor_slope = 293,   .sensor_offset = 1688 },
-    { .location = DC2,       .status = CHARGING, .error = NO_ERROR, .setpoint = 39600, .sensor_slope = 18300, .sensor_offset = 0    },
+    { .location = BATTERY,   .status = CHARGING, .error = NO_ERROR, .setpoint = 500,  .sensor_slope = 293,   .sensor_offset = 1658  },
+    { .location = DC2,       .status = CHARGING, .error = NO_ERROR, .setpoint = 30000, .sensor_slope = 12000, .sensor_offset = 0    },
     { .location = INVERTER,  .status = CHARGING, .error = NO_ERROR, .setpoint = 0,     .sensor_slope = 1000,  .sensor_offset = 0    },
     { .location = ENCLOSURE, .status = CHARGING, .error = NO_ERROR, .setpoint = 0,     .sensor_slope = 1000,  .sensor_offset = 0    }
 };

@@ -23,7 +23,7 @@ volatile float debug_compare_val = 0.0f;
 void Boost_PI_Init(void) {
     // Voltage Loop directly outputs 5.0% to 95.0% PWM duty cycle
     // Note: Start with low gains! Boost converters have a Right-Half-Plane zero.
-    PI_Init(&boost_voltage_ctrl, 0.1f, 30.0f, BOOST_MIN_DUTY_PCT, BOOST_MAX_DUTY_PCT, 0.00005f);
+    PI_Init(&boost_voltage_ctrl, 0.05f, 2.0f, BOOST_MIN_DUTY_PCT, BOOST_MAX_DUTY_PCT, 0.00005f);
 }
 
 
